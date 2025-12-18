@@ -153,11 +153,14 @@ const compactHeader = computed(() => collapsed.value);
 const userDropdown = computed(() => [
   { label: userEmail.value || "Profile", key: "noop", disabled: true },
   { type: "divider" },
+  { label: "Settings", key: "settings" },
   { label: "Sign out", key: "logout" },
 ]);
 
 function onUserSelect(key) {
-  if (key === "logout") {
+  if (key === "settings") {
+    go("/admin/settings");
+  } else if (key === "logout") {
     auth.logout();
     router.replace("/login");
   }

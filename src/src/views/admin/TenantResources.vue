@@ -46,6 +46,19 @@
             </template>
             Refresh
           </n-button>
+
+          <n-dropdown
+            trigger="click"
+            :options="pollingDropdown"
+            @select="onPollingSelect"
+          >
+            <n-button size="small" quaternary title="Auto refresh interval">
+              <template #icon>
+                <n-icon><TimeOutline /></n-icon>
+              </template>
+              Auto: {{ pollingLabel }}
+            </n-button>
+          </n-dropdown>
         </n-space>
       </template>
     </page-toolbar>
@@ -165,7 +178,15 @@ import {
   useDialog,
   useMessage,
 } from "naive-ui";
-import { h, computed, onMounted, ref, nextTick } from "vue";
+import {
+  h,
+  computed,
+  onMounted,
+  onBeforeUnmount,
+  ref,
+  nextTick,
+  watch,
+} from "vue";
 import PageToolbar from "@/components/common/PageToolbar.vue";
 import StatCard from "@/components/common/StatCard.vue";
 import {
@@ -176,6 +197,7 @@ import {
   PowerSharp,
   TerminalOutline,
   CreateOutline,
+  TimeOutline,
 } from "@vicons/ionicons5";
 import { useRoute } from "vue-router";
 
@@ -220,6 +242,18 @@ const editRef = ref(null);
 
 const tasksApi = makeTasksApi("admin");
 
+const pollingPresets = [
+  { label: "Off", value: 0 },
+  { label: "5 s", value: 5_000 },
+  { label: "15 s", value: 15_000 },
+  { label: "30 s", value: 30_000 },
+  { label: "1 min", value: 60_000 },
+  { label: "5 min", value: 300_000 },
+];
+const pollingValue = ref(0);
+const pollingTimer = ref(null);
+const pollingBusy = ref(false);
+
 /* ----- derived values ----- */
 const overviewSubtitle = computed(() => {
   const t = ov.value.tasks?.last24h || {};
@@ -241,6 +275,13 @@ const filtered = computed(() => {
     const ips = (r.ips || []).join(" ").toLowerCase();
     return name.includes(term) || agent.includes(term) || ips.includes(term);
   });
+});
+const pollingDropdown = computed(() =>
+  pollingPresets.map((opt) => ({ label: opt.label, key: String(opt.value) }))
+);
+const pollingLabel = computed(() => {
+  const opt = pollingPresets.find((o) => o.value === pollingValue.value);
+  return opt ? opt.label : "Custom";
 });
 
 /* ----- table config ----- */
@@ -314,6 +355,12 @@ const cols = [
     title: "Agent",
     key: "agentId",
     render: (r) => h("code", { style: "font-size:12px" }, r.agentId),
+  },
+  {
+    title: "Provider",
+    key: "provider",
+    width: 110,
+    render: (r) => r.provider || "—",
   },
   {
     title: "State",
@@ -436,23 +483,77 @@ function onSel(keys) {
   checked.value = keys;
 }
 
+function onPollingSelect(key) {
+  const next = Number(key);
+  pollingValue.value = Number.isFinite(next) ? next : 0;
+}
+
 /* ----- API mapping (GET resources) ----- */
-function normalizeVM(item) {
+const toNumber = (val) => {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : 0;
+};
+const bytesToMB = (val) => toNumber(val) / MB;
+
+function normalizeVM(item = {}) {
   const guid = item.guid || item.id || item.refId || null;
-  const nics = item.networkAdapters || item.nics || [];
-  const ips = Array.isArray(item.ips)
-    ? item.ips
-    : Array.isArray(nics)
-    ? nics.flatMap((n) => n.ips || [])
+  const nics = Array.isArray(item.networkAdapters)
+    ? item.networkAdapters
+    : Array.isArray(item.nics)
+    ? item.nics
     : [];
-  const switches = Array.isArray(item.switches)
-    ? item.switches
-    : Array.isArray(nics)
-    ? nics.map((n) => n.switch).filter(Boolean)
+  const nicIps = Array.isArray(nics)
+    ? nics.flatMap((n) => {
+        const ips = n?.ips || n?.ipAddresses || [];
+        return (Array.isArray(ips) ? ips : []).map((ip) =>
+          typeof ip === "string" ? ip : ip?.address || ip?.ip || ""
+        );
+      })
     : [];
-  const disks = item.storage || item.disks || [];
-  const provMB = disks.reduce((a, d) => a + Number(d?.vhd?.sizeMB || 0), 0);
-  const usedMB = disks.reduce((a, d) => a + Number(d?.vhd?.fileSizeMB || 0), 0);
+  const ips = Array.isArray(item.ips) && item.ips.length ? item.ips : nicIps;
+  const switches =
+    Array.isArray(item.switches) && item.switches.length
+      ? item.switches
+      : Array.isArray(nics)
+      ? nics
+          .map((n) => n?.switch || n?.switchId || n?.network || n?.networkId)
+          .filter(Boolean)
+      : [];
+  const disks = Array.isArray(item.storage)
+    ? item.storage
+    : Array.isArray(item.disks)
+    ? item.disks
+    : [];
+  const diskProvMB =
+    item.diskProvMB ??
+    disks.reduce((a, d) => {
+      const mb =
+        toNumber(d?.vhd?.sizeMB) ||
+        toNumber(d?.sizeMB) ||
+        (d?.sizeBytes ? bytesToMB(d.sizeBytes) : 0);
+      return a + mb;
+    }, 0);
+  const diskUsedMB =
+    item.diskUsedMB ??
+    disks.reduce((a, d) => {
+      const mb =
+        toNumber(d?.vhd?.fileSizeMB) ||
+        toNumber(d?.usedMB) ||
+        (d?.usedBytes
+          ? bytesToMB(d.usedBytes)
+          : d?.sizeBytes
+          ? bytesToMB(d.sizeBytes)
+          : 0);
+      return a + mb;
+    }, 0);
+
+  const providerLabel = (() => {
+    if (item.provider?.hyperv || item.kind === "vm" || item.kind === "hyperv")
+      return "Hyper-V";
+    if (typeof item.provider === "string") return item.provider;
+    if (item.provider?.type) return String(item.provider.type);
+    return item.kind ? String(item.kind).toUpperCase() : "";
+  })();
 
   return {
     tenantId,
@@ -461,17 +562,31 @@ function normalizeVM(item) {
     id: guid,
     name: item.name || "—",
     display: item.displayName || "",
-    state: item.state || "Unknown",
-    cpu: item.configuration?.cpu?.count ?? item.cpuCount ?? 0,
-    ramMB: item.configuration?.memory?.startupMB ?? item.memoryAssignedMB ?? 0,
+    state: item.powerState || item.state || "Unknown",
+    cpu:
+      toNumber(item.cpu?.vcpus) ||
+      toNumber(item.configuration?.cpu?.count) ||
+      toNumber(item.cpuCount) ||
+      (typeof item.cpu === "number" ? item.cpu : 0) ||
+      0,
+    ramMB:
+      toNumber(item.memoryMb) ||
+      toNumber(item.memoryMB) ||
+      toNumber(item.configuration?.memory?.startupMB) ||
+      toNumber(item.memoryAssignedMB) ||
+      0,
     switches,
-    ips,
-    diskProvMB: item.diskProvMB ?? provMB,
-    diskUsedMB: item.diskUsedMB ?? usedMB,
-    generation: item.generation ?? item.gen ?? null,
+    ips: ips.filter(Boolean),
+    diskProvMB,
+    diskUsedMB,
+    provider: providerLabel,
+    generation:
+      item.provider?.hyperv?.generation ?? item.generation ?? item.gen ?? null,
     firmware:
       item.firmware ??
-      (item.secureBoot !== undefined
+      (item.provider?.hyperv?.secureBoot !== undefined
+        ? { secureBoot: !!item.provider.hyperv.secureBoot }
+        : item.secureBoot !== undefined
         ? { secureBoot: !!item.secureBoot }
         : undefined),
   };
@@ -480,13 +595,48 @@ function normalizeVM(item) {
 /* ----- API loaders ----- */
 async function loadOverview() {
   const res = await tenantOverview(tenantId);
-  const d = res?.data?.data || res?.data || res;
-  if (!d) return;
+  const raw = res?.data?.data ?? res?.data ?? res;
+  if (!raw) return;
+
+  const entry = Array.isArray(raw)
+    ? raw.find((item) => item?.tenantId === tenantId) || raw[0]
+    : raw;
+  if (!entry) return;
+
+  const quotas = entry.quotas || {};
+  const vmQuota = quotas.vmCount || {};
+  const cpuQuota = quotas.cpu || {};
+  const memQuota = quotas.memoryMB || quotas.memoryMb || {};
+  const storageQuota = quotas.storageMB || quotas.storageMb || {};
+
+  const vms = entry.vms || {
+    total: toNumber(vmQuota.used),
+    byState: {},
+  };
+  const compute = entry.compute || {
+    vcpus: toNumber(cpuQuota.used),
+    memMB: toNumber(memQuota.used),
+  };
+  const storage = entry.storage || {
+    usedMB: toNumber(storageQuota.used),
+    provisionedMB: toNumber(storageQuota.limit),
+  };
+
   ov.value = {
-    vms: d.vms || { total: 0, byState: {} },
-    compute: d.compute || { vcpus: 0, memMB: 0 },
-    storage: d.storage || { usedMB: 0, provisionedMB: 0 },
-    tasks: d.tasks || { last24h: { queued: 0, done: 0, error: 0 } },
+    vms: {
+      total: toNumber(vms.total) || toNumber(vmQuota.used),
+      byState: vms.byState || {},
+    },
+    compute: {
+      vcpus: toNumber(compute.vcpus) || toNumber(cpuQuota.used),
+      memMB: toNumber(compute.memMB) || toNumber(memQuota.used),
+    },
+    storage: {
+      usedMB: toNumber(storage.usedMB) || toNumber(storageQuota.used),
+      provisionedMB:
+        toNumber(storage.provisionedMB) || toNumber(storageQuota.limit),
+    },
+    tasks: entry.tasks || { last24h: { queued: 0, done: 0, error: 0 } },
   };
 }
 
@@ -499,8 +649,13 @@ async function loadResources() {
 async function loadAgents() {
   try {
     const res = await listAgents();
-    const items = res?.data?.items ?? res?.data ?? [];
-    agentOptions.value = items
+
+    const items = res?.data?.data ?? [];
+    const arr = Array.isArray(items) ? items : [];
+
+    console.log("Agents response:", arr);
+
+    agentOptions.value = arr
       .filter(Boolean)
       .map((a) => ({
         label: a.displayName ?? a.name ?? a.id ?? a.agentId,
@@ -518,8 +673,11 @@ async function loadAgents() {
 }
 
 /* ----- refresh orchestrator ----- */
-async function refreshAll() {
-  loading.value = true;
+async function refreshAll(opts) {
+  const options =
+    opts && typeof opts === "object" && !Array.isArray(opts) ? opts : {};
+  const silent = !!options.silent;
+  if (!silent) loading.value = true;
   try {
     await Promise.all([loadOverview(), loadResources(), loadAgents()]);
   } catch (e) {
@@ -527,9 +685,40 @@ async function refreshAll() {
       e?.response?.data?.message || e.message || "Failed to load data"
     );
   } finally {
-    loading.value = false;
+    if (!silent) loading.value = false;
   }
 }
+
+function clearPollingTimer() {
+  if (pollingTimer.value) {
+    clearInterval(pollingTimer.value);
+    pollingTimer.value = null;
+  }
+}
+
+async function runPollingRefresh() {
+  if (loading.value || pollingBusy.value) return;
+  pollingBusy.value = true;
+  try {
+    await refreshAll({ silent: true });
+  } finally {
+    pollingBusy.value = false;
+  }
+}
+
+watch(
+  () => pollingValue.value,
+  (val) => {
+    clearPollingTimer();
+    if (val > 0) {
+      runPollingRefresh();
+      pollingTimer.value = setInterval(runPollingRefresh, val);
+    }
+  },
+  { immediate: true }
+);
+
+onBeforeUnmount(clearPollingTimer);
 
 onMounted(refreshAll);
 

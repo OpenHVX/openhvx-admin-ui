@@ -21,7 +21,9 @@ const cols = [
 onMounted(async () => {
   loading.value = true;
   try {
-    rows.value = await guard(listAgents());
+    const payload = await guard(listAgents());
+    const items = payload?.items || payload?.data || payload;
+    rows.value = Array.isArray(items) ? items : [];
   } finally {
     loading.value = false;
   }

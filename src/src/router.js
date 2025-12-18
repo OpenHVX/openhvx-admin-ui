@@ -20,6 +20,7 @@ const routes = [
       { path: 'dashboard', name: 'admin-dashboard', component: () => import('@/views/admin/Dashboard.vue') },
       { path: 'agents', name: 'admin-agents', component: () => import('@/views/admin/Agents.vue') },
       { path: 'unassigned', name: 'admin-unassigned', component: () => import('@/views/admin/Unassigned.vue') },
+      { path: 'settings', name: 'admin-settings', component: () => import('@/views/admin/Settings.vue') },
       { path: 'tenants', name: 'admin-tenants', component: () => import('@/views/admin/Tenants.vue') },
       { path: 'tenants/:tenantId/resources', name: 'admin-tenant-resources', component: () => import('@/views/admin/TenantResources.vue') },
       // 404 locale pour /admin/*

@@ -4,7 +4,7 @@
    Unassigned Resources
    - List items discovered by agents but not yet linked to a tenant.
    - You can filter by agent, search locally, assign to a tenant, or delete.
-   - Tabs switch between VMs / VHDs / vSwitches. Selection works across pages.
+   - Tabs switch between VMs / disks / vSwitches. Selection works across pages.
 ---------------------------------------------------------------------------*/
 
 import { ref, computed, watch, h } from "vue";
@@ -63,7 +63,7 @@ const formatBytes = (v) => {
 };
 
 /* ===== State / filters ===== */
-const activeType = ref("vm"); // "vm" | "vhd" | "switch"
+const activeType = ref("vm"); // "vm" | "disk" | "switch"
 const q = ref(""); // local search
 const page = ref(1);
 const pageSize = ref(20);
@@ -96,7 +96,7 @@ function normalizeVm(item) {
     raw?.configuration?.memory?.startupMB ?? raw?.memoryAssignedMB ?? null;
   const diskBytes = Array.isArray(raw?.storage)
     ? raw.storage.reduce((a, s) => {
-        const mb = Number(s?.vhd?.fileSizeMB ?? s?.vhd?.sizeMB ?? 0);
+        const mb = Number(s?.disk?.fileSizeMB ?? s?.disk?.sizeMB ?? 0);
         return a + mb * MB;
       }, 0)
     : null;
@@ -115,19 +115,19 @@ function normalizeVm(item) {
   };
 }
 
-function normalizeVhd(item) {
+function normalizedisk(item) {
   const raw = item.raw || {};
   const sizeMB = Number(
-    raw?.vhd?.fileSizeMB ?? raw?.vhd?.sizeMB ?? raw?.sizeMB ?? 0
+    raw?.disk?.fileSizeMB ?? raw?.disk?.sizeMB ?? raw?.sizeMB ?? 0
   );
   return {
-    kind: "vhd",
+    kind: "disk",
     refId: item.refId || item.id || raw?.path || item.name,
     host: item.agentId,
     path: raw?.path || item.name || "—",
     size: sizeMB * MB,
-    vhdType: raw?.vhd?.type || raw?.type || "—",
-    parentPath: raw?.vhd?.parentPath || "",
+    diskType: raw?.disk?.type || raw?.type || "—",
+    parentPath: raw?.disk?.parentPath || "",
     ts: item.ts || null,
     _agentId: item.agentId,
   };
@@ -150,7 +150,7 @@ function normalizeSwitch(item) {
 function normalizeByKind(item) {
   const k = String(item.kind || "").toLowerCase();
   if (k === "vm") return normalizeVm(item);
-  if (k === "vhd") return normalizeVhd(item);
+  if (k === "disk") return normalizedisk(item);
   if (k === "switch") return normalizeSwitch(item);
   return null;
 }
@@ -412,11 +412,11 @@ const columnsByType = computed(() => {
       },
     ];
   }
-  if (activeType.value === "vhd") {
+  if (activeType.value === "disk") {
     return [
       { title: "Host", key: "host", width: 200, ellipsis: true },
       { title: "Path", key: "path", minWidth: 320, ellipsis: true },
-      { title: "Type", key: "vhdType", width: 120, ellipsis: true },
+      { title: "Type", key: "diskType", width: 120, ellipsis: true },
       {
         title: "Size",
         key: "size",
@@ -570,10 +570,10 @@ const refresh = () => fetchData();
 
     <!-- ===== Body ===== -->
     <NCard :bordered="false">
-      <!-- Tabs (VMs / VHDs / Switches) -->
+      <!-- Tabs (VMs / disks / Switches) -->
       <NTabs v-model:value="activeType" type="line" animated class="card-tabs">
         <NTabPane name="vm" tab="VMs" />
-        <NTabPane name="vhd" tab="VHDs" />
+        <NTabPane name="disk" tab="Disks" />
         <NTabPane name="switch" tab="Switches" />
       </NTabs>
 

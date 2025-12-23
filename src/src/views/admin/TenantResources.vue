@@ -16,6 +16,7 @@
           <CreateVMButton
             :tenant-id="tenantId"
             :agents="agentOptions"
+            :disks="availableDisks"
             @created="refreshAll"
             @error="onTaskError"
             @failed="onTaskError"
@@ -137,6 +138,109 @@
       />
     </n-card>
 
+    <!-- ===== Storage table ===== -->
+    <n-card size="small" :bordered="true" class="block">
+      <template #header>
+        <div class="card-head">
+          <div>Storage</div>
+          <n-tag size="small" round type="info">
+            {{ storageRows.length }} disks
+          </n-tag>
+        </div>
+      </template>
+      <template #header-extra>
+        <n-space :size="8">
+          <n-button size="small" type="primary" @click="openCreateDiskModal">
+            <template #icon>
+              <n-icon><AddOutline /></n-icon>
+            </template>
+            New disk
+          </n-button>
+        </n-space>
+      </template>
+
+      <n-data-table
+        :loading="loading"
+        :columns="storageCols"
+        :data="storageFiltered"
+        :bordered="false"
+        size="small"
+        :row-key="storageRowKey"
+        :pagination="false"
+      />
+    </n-card>
+
+    <n-modal
+      v-model:show="createDisk.show"
+      preset="card"
+      :mask-closable="false"
+      title="Create disk"
+      style="max-width: 480px"
+    >
+      <n-space vertical :size="16">
+        <n-alert v-if="createDisk.error" type="error" :bordered="false">
+          {{ createDisk.error }}
+        </n-alert>
+
+        <n-form
+          ref="createDiskFormRef"
+          :model="createDisk.form"
+          :rules="createDiskRules"
+          label-placement="top"
+          size="small"
+        >
+          <n-form-item label="Disk name" path="name">
+            <n-input
+              v-model:value="createDisk.form.name"
+              placeholder="e.g. disk-app-01"
+            />
+          </n-form-item>
+
+          <n-form-item label="Size (GB)" path="sizeGB">
+            <n-input-number
+              v-model:value="createDisk.form.sizeGB"
+              :min="1"
+              :max="5120"
+              :show-button="false"
+              placeholder="e.g. 128"
+            />
+          </n-form-item>
+
+          <n-form-item label="Source image" path="imageId">
+            <n-select
+              v-model:value="createDisk.form.imageId"
+              :options="diskImageOptions"
+              :loading="diskImagesLoading"
+              filterable
+              placeholder="Select an image from the catalog"
+            />
+          </n-form-item>
+
+          <n-alert
+            v-if="!diskImagesLoading && !diskImageOptions.length"
+            type="warning"
+            :bordered="false"
+          >
+            No images available. Import or publish an image before creating a
+            disk.
+          </n-alert>
+        </n-form>
+      </n-space>
+
+      <template #footer>
+        <n-space justify="end">
+          <n-button quaternary @click="closeCreateDiskModal">Cancel</n-button>
+          <n-button
+            type="primary"
+            :loading="createDisk.loading"
+            @click="submitCreateDisk"
+          >
+            Create disk
+          </n-button>
+        </n-space>
+      </template>
+    </n-modal>
+
     <!-- ===== Serial Console modal ===== -->
     <ConsoleModal
       :show="consoleOpen"
@@ -175,6 +279,12 @@ import {
   NTag,
   NInput,
   NDropdown,
+  NModal,
+  NForm,
+  NFormItem,
+  NInputNumber,
+  NSelect,
+  NAlert,
   useDialog,
   useMessage,
 } from "naive-ui";
@@ -186,6 +296,7 @@ import {
   ref,
   nextTick,
   watch,
+  reactive,
 } from "vue";
 import PageToolbar from "@/components/common/PageToolbar.vue";
 import StatCard from "@/components/common/StatCard.vue";
@@ -198,11 +309,12 @@ import {
   TerminalOutline,
   CreateOutline,
   TimeOutline,
+  AddOutline,
 } from "@vicons/ionicons5";
 import { useRoute } from "vue-router";
 
 // API helpers
-import { adminTenantResources } from "@/api/resources";
+import { adminTenantResources, adminImages } from "@/api/resources";
 import { tenantOverview } from "@/api/metrics";
 import { listAgents } from "@/api/agents";
 import { adminEnqueueTask, makeTasksApi } from "@/api/tasks";
@@ -229,6 +341,7 @@ const ov = ref({
   tasks: { last24h: { queued: 0, done: 0, error: 0 } },
 });
 const rows = ref([]);
+const storageRows = ref([]);
 const checked = ref([]);
 const agentOptions = ref([]);
 
@@ -241,6 +354,56 @@ const editVm = ref(null);
 const editRef = ref(null);
 
 const tasksApi = makeTasksApi("admin");
+const createDiskFormRef = ref(null);
+const createDisk = reactive({
+  show: false,
+  loading: false,
+  error: "",
+  form: {
+    name: "",
+    sizeGB: 64,
+    imageId: "",
+  },
+});
+const createDiskRules = {
+  name: {
+    required: true,
+    trigger: ["blur", "input"],
+    message: "Disk name is required",
+  },
+  sizeGB: {
+    required: true,
+    type: "number",
+    trigger: ["blur", "change"],
+    validator: (_, value) =>
+      Number(value) > 0 || new Error("Disk size must be greater than zero"),
+  },
+  imageId: {
+    required: true,
+    trigger: ["blur", "change"],
+    message: "Source image is required",
+  },
+};
+const deletingDiskId = ref("");
+const diskImages = ref([]);
+const diskImagesLoading = ref(false);
+const diskImageOptions = computed(() =>
+  diskImages.value.map((img) => {
+    const sizeGB = img.sizeBytes ? Math.round(img.sizeBytes / 1024 ** 3) : null;
+    const labelParts = [
+      img.name || img.id,
+      img.os || img.kind || null,
+      sizeGB ? `${sizeGB} GB` : null,
+    ]
+      .filter(Boolean)
+      .join(" • ");
+    return {
+      label: labelParts || img.id,
+      value: img.id,
+      meta: img,
+    };
+  })
+);
 
 const pollingPresets = [
   { label: "Off", value: 0 },
@@ -276,6 +439,27 @@ const filtered = computed(() => {
     return name.includes(term) || agent.includes(term) || ips.includes(term);
   });
 });
+const storageFiltered = computed(() => {
+  const term = (q.value || "").toLowerCase().trim();
+  if (!term) return storageRows.value;
+  return storageRows.value.filter((disk) => {
+    const name = String(disk.name || "").toLowerCase();
+    const agent = String(disk.agentId || "").toLowerCase();
+    const state = String(disk.state || "").toLowerCase();
+    const attached =
+      typeof disk.attachedTo === "string"
+        ? disk.attachedTo.toLowerCase()
+        : String(
+            disk.attachedTo?.name || disk.attachedTo?.refId || ""
+          ).toLowerCase();
+    return (
+      name.includes(term) ||
+      agent.includes(term) ||
+      state.includes(term) ||
+      attached.includes(term)
+    );
+  });
+});
 const pollingDropdown = computed(() =>
   pollingPresets.map((opt) => ({ label: opt.label, key: String(opt.value) }))
 );
@@ -283,6 +467,15 @@ const pollingLabel = computed(() => {
   const opt = pollingPresets.find((o) => o.value === pollingValue.value);
   return opt ? opt.label : "Custom";
 });
+const availableDisks = computed(() =>
+  storageRows.value.filter(
+    (disk) =>
+      disk.stateKey === "unattached" &&
+      !disk.orphaned &&
+      !disk.attachedTo &&
+      disk.refId
+  )
+);
 
 /* ----- table config ----- */
 const rowKey = (r) => `${r.agentId}::${r.guid || r.id || r.name}`;
@@ -421,31 +614,6 @@ const cols = [
     render: (r) => ((r.ips || []).length ? r.ips.join(", ") : "—"),
   },
   {
-    title: "Disk",
-    key: "disk",
-    width: 180,
-    render: (r) => {
-      const used = Number(r.diskUsedMB || 0) * MB;
-      const prov = Number(r.diskProvMB || 0) * MB;
-      const per = prov ? pct(used, prov) : 0;
-      return h("div", { style: "min-width:160px" }, [
-        h(
-          "div",
-          { style: "font-size:12px;margin-bottom:4px" },
-          `${fmtBytes(used)} / ${fmtBytes(prov)}`
-        ),
-        h(
-          "div",
-          {
-            style:
-              "height:8px;background:var(--n-border-color);border-radius:6px;overflow:hidden",
-          },
-          [h("div", { class: "bar-fill", style: `width:${per}%;height:100%` })]
-        ),
-      ]);
-    },
-  },
-  {
     title: "",
     key: "actions",
     width: 56,
@@ -478,6 +646,149 @@ const cols = [
   },
 ];
 
+const storageRowKey = (disk) =>
+  disk.key ||
+  `${disk.agentId || "agent"}::${disk.refId || disk.id || disk.name}`;
+
+function storageStateType(stateKey) {
+  switch (stateKey) {
+    case "attached":
+      return "success";
+    case "unattached":
+      return "default";
+    case "mismatch":
+      return "warning";
+    case "notfound":
+      return "error";
+    default:
+      return "info";
+  }
+}
+
+const storageCols = [
+  {
+    title: "Disk",
+    key: "name",
+    minWidth: 200,
+    render: (disk) =>
+      h("div", { class: "vm-name" }, [
+        h("strong", disk.name || disk.refId || "—"),
+        disk.refId && disk.refId !== disk.name
+          ? h("div", { class: "muted" }, disk.refId)
+          : null,
+      ]),
+  },
+  {
+    title: "Agent",
+    key: "agentId",
+    width: 200,
+    render: (disk) =>
+      disk.agentId ? h("code", { style: "font-size:12px" }, disk.agentId) : "—",
+  },
+  {
+    title: "Size",
+    key: "sizeMB",
+    width: 140,
+    render: (disk) => fmtBytes((Number(disk.sizeMB) || 0) * MB),
+  },
+  {
+    title: "Used",
+    key: "usedBytes",
+    width: 160,
+    render: (disk) => {
+      const used = Number(disk.usedBytes) || 0;
+      const total =
+        Number(disk.sizeBytes) ||
+        (Number(disk.sizeMB) || 0) * MB ||
+        Number(disk.size) ||
+        0;
+      const per = total ? pct(used, total) : 0;
+      return h("div", { style: "min-width:150px" }, [
+        h(
+          "div",
+          { style: "font-size:12px;margin-bottom:4px" },
+          `${fmtBytes(used)} / ${fmtBytes(total)}`
+        ),
+        h(
+          "div",
+          {
+            style:
+              "height:6px;background:var(--n-border-color);border-radius:4px;overflow:hidden",
+          },
+          [
+            h("div", {
+              class: "bar-fill",
+              style: `width:${per}%;height:100%`,
+            }),
+          ]
+        ),
+      ]);
+    },
+  },
+  {
+    title: "State",
+    key: "state",
+    width: 120,
+    render: (disk) =>
+      h(
+        NTag,
+        {
+          size: "small",
+          round: true,
+          type: storageStateType(disk.stateKey),
+        },
+        { default: () => disk.state || "Unknown" }
+      ),
+  },
+  {
+    title: "Attached to",
+    key: "attachedTo",
+    minWidth: 180,
+    render: (disk) => formatAttachedLabel(disk.attachedTo),
+  },
+  {
+    title: "",
+    key: "storageActions",
+    width: 60,
+    align: "right",
+    render: (disk) => renderDiskActions(disk),
+  },
+];
+
+function formatAttachedLabel(attached) {
+  if (!attached) return "—";
+  if (typeof attached === "string") return attached;
+  const name = attached.name || attached.displayName || "";
+  const ref = attached.refId || attached.id || attached.guid || "";
+  if (name && ref && name !== ref) return `${name} (${ref})`;
+  return name || ref || "—";
+}
+
+function renderDiskActions(disk) {
+  const disabled =
+    disk.stateKey === "attached" && !disk.orphaned && disk.attachedTo;
+  const key = disk.key || disk.refId || disk.id;
+  const loading = deletingDiskId.value === key;
+  return h(
+    NButton,
+    {
+      quaternary: true,
+      size: "small",
+      circle: true,
+      title: disabled ? "Detach the disk before deleting it" : "Delete disk",
+      disabled,
+      loading,
+      onClick: () => {
+        if (disabled || loading) return;
+        confirmDeleteDisk(disk);
+      },
+    },
+    {
+      icon: () => h(NIcon, null, { default: () => h(TrashOutline) }),
+    }
+  );
+}
+
 /* ----- selection handling ----- */
 function onSel(keys) {
   checked.value = keys;
@@ -486,6 +797,116 @@ function onSel(keys) {
 function onPollingSelect(key) {
   const next = Number(key);
   pollingValue.value = Number.isFinite(next) ? next : 0;
+}
+
+/* ----- storage actions ----- */
+function openCreateDiskModal() {
+  createDisk.error = "";
+  createDisk.show = true;
+  if (!diskImages.value.length && !diskImagesLoading.value) {
+    loadDiskImages();
+  }
+}
+
+function closeCreateDiskModal() {
+  createDisk.show = false;
+}
+
+async function loadDiskImages() {
+  try {
+    diskImagesLoading.value = true;
+
+    const res = await adminImages();
+    console.log(res.data);
+    const items = res?.data?.data || res?.data || [];
+    diskImages.value = Array.isArray(items) ? items : [];
+  } catch (e) {
+    diskImages.value = [];
+    message.error(
+      e?.response?.data?.message || e.message || "Failed to load disk images"
+    );
+  } finally {
+    diskImagesLoading.value = false;
+  }
+}
+
+async function submitCreateDisk() {
+  try {
+    await createDiskFormRef.value?.validate();
+  } catch {
+    return;
+  }
+
+  const sizeMB = Math.round(Number(createDisk.form.sizeGB || 0) * 1024);
+  if (!sizeMB) return;
+
+  createDisk.loading = true;
+  try {
+    await adminEnqueueTask({
+      tenantId,
+      target: {
+        kind: "storage",
+      },
+      action: "storage.create",
+      data: {
+        name: createDisk.form.name,
+        sizeMB,
+        imageId: createDisk.form.imageId,
+      },
+      meta: { capability: "storage.create" },
+    });
+    message.success(`Creation requested for disk ${createDisk.form.name}`);
+    createDisk.show = false;
+    createDisk.error = "";
+    createDisk.form.name = "";
+    createDisk.form.sizeGB = 64;
+    createDisk.form.imageId = diskImageOptions.value[0]?.value || "";
+    refreshAll({ silent: true });
+  } catch (e) {
+    const handled = handleApiError(e, "storage.create");
+    if (!handled) {
+      createDisk.error =
+        e?.response?.data?.message || e.message || "Failed to create disk";
+    }
+  } finally {
+    createDisk.loading = false;
+  }
+}
+
+function confirmDeleteDisk(disk) {
+  dialog.warning({
+    title: `Delete disk ${disk.name || disk.refId || disk.id}?`,
+    content: "This action is irreversible.",
+    positiveText: "Delete",
+    negativeText: "Cancel",
+    onPositiveClick: () => deleteDisk(disk),
+  });
+}
+
+async function deleteDisk(disk) {
+  const key = disk.key || disk.refId || disk.id;
+  deletingDiskId.value = key;
+  try {
+    await adminEnqueueTask({
+      tenantId,
+      target: {
+        kind: "storage",
+        ...(disk.agentId ? { agentId: disk.agentId } : {}),
+        refId: disk.refId || disk.id,
+      },
+      action: "storage.delete",
+      data: { diskId: disk.refId || disk.id },
+      meta: { capability: "storage.delete" },
+    });
+    message.success(
+      `Deletion requested for disk ${disk.name || disk.refId || disk.id}`
+    );
+    await refreshAll({ silent: true });
+  } catch (e) {
+    handleApiError(e, "storage.delete");
+  } finally {
+    deletingDiskId.value = "";
+  }
 }
 
 /* ----- API mapping (GET resources) ----- */
@@ -562,7 +983,7 @@ function normalizeVM(item = {}) {
     id: guid,
     name: item.name || "—",
     display: item.displayName || "",
-    state: item.powerState || item.state || "Unknown",
+    state: item.powerState || "Unknown",
     cpu:
       toNumber(item.cpu?.vcpus) ||
       toNumber(item.configuration?.cpu?.count) ||
@@ -589,6 +1010,78 @@ function normalizeVM(item = {}) {
         : item.secureBoot !== undefined
         ? { secureBoot: !!item.secureBoot }
         : undefined),
+  };
+}
+
+function normalizeStorage(item = {}) {
+  const refId = item.refId || item.resourceId || item.id || item.name;
+  const stateRaw = String(item.state || "Unknown");
+  const stateKey = stateRaw.toLowerCase();
+  const key = `${item.agentId || "agent"}::${refId || item.name || ""}`;
+  const sizeMB =
+    toNumber(item.sizeMB) ||
+    (item.sizeBytes ? bytesToMB(item.sizeBytes) : 0) ||
+    toNumber(item.capacityMB);
+  const sizeBytes =
+    toNumber(item.sizeBytes) ||
+    toNumber(item.disk?.sizeBytes) ||
+    toNumber(item.disk?.sizeMB ? item.disk.sizeMB * MB : 0) ||
+    sizeMB * MB;
+  const usedBytes =
+    toNumber(item.usedBytes) ||
+    toNumber(item.usedMB) * MB ||
+    toNumber(item.disk?.usedBytes) ||
+    toNumber(item.disk?.usedMB ? item.disk.usedMB * MB : 0);
+  return {
+    tenantId,
+    agentId: item.agentId || "",
+    id: refId,
+    refId,
+    key,
+    name: item.name || refId || "—",
+    sizeMB,
+    sizeBytes,
+    usedBytes,
+    state: stateRaw,
+    stateKey,
+    attachedTo: item.attachedTo || item.attachedVm || null,
+    orphaned: !!item.orphaned,
+    assignedAt: item.assignedAt,
+    ha: !!item.ha,
+    value: refId,
+  };
+}
+
+function normalizeStateCounts(map = {}) {
+  const result = {};
+  Object.entries(map || {}).forEach(([key, value]) => {
+    if (!key) return;
+    const normalizedKey = normalizeStateKey(key);
+    result[normalizedKey] = (result[normalizedKey] || 0) + toNumber(value);
+  });
+  return result;
+}
+
+function normalizeStateKey(key) {
+  const lc = String(key || "").toLowerCase();
+  if (lc === "running") return "Running";
+  if (lc === "off" || lc === "stopped") return "Off";
+  if (lc === "saved" || lc === "saving") return "Saved";
+  if (lc === "paused") return "Paused";
+  if (lc === "unknown") return "Unknown";
+  if (!key) return "Unknown";
+  return key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+function computeVmStateCounts(list = []) {
+  const counts = {};
+  (list || []).forEach((item) => {
+    const key = normalizeStateKey(item?.state);
+    counts[key] = (counts[key] || 0) + 1;
+  });
+  return {
+    total: Array.isArray(list) ? list.length : 0,
+    byState: counts,
   };
 }
 
@@ -625,7 +1118,7 @@ async function loadOverview() {
   ov.value = {
     vms: {
       total: toNumber(vms.total) || toNumber(vmQuota.used),
-      byState: vms.byState || {},
+      byState: normalizeStateCounts(vms.byState || {}),
     },
     compute: {
       vcpus: toNumber(compute.vcpus) || toNumber(cpuQuota.used),
@@ -643,7 +1136,27 @@ async function loadOverview() {
 async function loadResources() {
   const res = await adminTenantResources(tenantId);
   const items = res?.data?.items || res?.data?.data || res?.data || [];
-  rows.value = (Array.isArray(items) ? items : []).map(normalizeVM);
+  const vmList = [];
+  const storageList = [];
+  (Array.isArray(items) ? items : []).forEach((item) => {
+    const kind = String(item.kind || "").toLowerCase();
+    if (kind === "storage") {
+      storageList.push(normalizeStorage(item));
+    } else if (kind === "vm" || !kind) {
+      vmList.push(normalizeVM(item));
+    }
+  });
+  rows.value = vmList;
+  storageRows.value = storageList;
+
+  const vmStats = computeVmStateCounts(vmList);
+  ov.value = {
+    ...ov.value,
+    vms: {
+      total: vmStats.total,
+      byState: vmStats.byState,
+    },
+  };
 }
 
 async function loadAgents() {
@@ -652,8 +1165,6 @@ async function loadAgents() {
 
     const items = res?.data?.data ?? [];
     const arr = Array.isArray(items) ? items : [];
-
-    console.log("Agents response:", arr);
 
     agentOptions.value = arr
       .filter(Boolean)
@@ -721,6 +1232,16 @@ watch(
 onBeforeUnmount(clearPollingTimer);
 
 onMounted(refreshAll);
+
+watch(
+  diskImageOptions,
+  (opts) => {
+    if (!opts.find((opt) => opt.value === createDisk.form.imageId)) {
+      createDisk.form.imageId = opts[0]?.value || "";
+    }
+  },
+  { immediate: true }
+);
 
 /* ----- error handling (quota-aware) ------------------------------------- */
 function handleApiError(e, context = "action") {

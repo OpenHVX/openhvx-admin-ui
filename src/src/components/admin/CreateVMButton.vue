@@ -1,11 +1,11 @@
 <!-- /components/admin/CreateVMButtons.vue -->
 <template>
-  <n-tooltip trigger="hover" :disabled="canCreate">
+  <n-tooltip trigger="hover" :disabled="canOpenModal">
     <template #trigger>
       <n-button
         size="small"
         type="primary"
-        :disabled="!canCreate"
+        :disabled="!canOpenModal"
         @click="openModal"
       >
         <template #icon>
@@ -14,7 +14,7 @@
         Create a VM
       </n-button>
     </template>
-    <span>{{ disabledReason }}</span>
+    <span>{{ tooltipText }}</span>
   </n-tooltip>
 
   <n-modal
@@ -57,16 +57,26 @@
         <n-input v-model:value="form.name" placeholder="e.g. vm-demo" />
       </n-form-item>
 
-      <!-- Image by ID -->
-      <n-form-item label="Image (cloud-init)" path="imageId">
+      <!-- Disk selection -->
+      <n-form-item label="Disk" path="diskId">
         <n-select
-          v-model:value="form.imageId"
-          :options="imageOptions"
-          :loading="imagesLoading"
+          v-model:value="form.diskId"
+          :options="diskOptions"
+          placeholder="Select an unattached disk"
+          :disabled="!diskOptions.length"
           filterable
-          placeholder="Select a VHDX image — Image Repository"
         />
       </n-form-item>
+
+      <n-alert
+        v-if="!diskOptions.length"
+        type="warning"
+        :bordered="false"
+        style="margin-bottom: 12px"
+      >
+        No unattached disks are available for this tenant. Create a disk first
+        from the Storage section.
+      </n-alert>
 
       <!-- Fixed to Gen 2 -->
       <n-form-item label="Generation">
@@ -190,12 +200,12 @@ import {
   NSwitch,
   NTooltip,
   NTag,
+  NAlert,
   useMessage,
 } from "naive-ui";
 import { ref, watch, computed } from "vue";
 import { AddOutline } from "@vicons/ionicons5";
 import { adminEnqueueTask } from "@/api/tasks";
-import { adminImages } from "@/api/resources";
 // import { adminNetworkProfiles } from "@/api/networks"; // when ready
 
 const props = defineProps({
@@ -206,6 +216,7 @@ const props = defineProps({
     type: String,
     default: "You don't have permission to create VMs.",
   },
+  disks: { type: Array, default: () => [] },
 });
 
 // ⬇️ IMPORTANT: new emits so le parent peut catcher les erreurs (409, etc.)
@@ -217,26 +228,27 @@ const formRef = ref(null);
 const message = useMessage();
 
 const agentOptions = computed(() => props.agents);
-
-// Images
-const imagesLoading = ref(false);
-const images = ref([]);
-const imageOptions = computed(() =>
-  images.value.map((img) => {
-    const sizeGB = Math.max(1, Math.round((img.sizeBytes || 0) / 1024 ** 3));
-    const meta = [
-      img.os || null,
-      img.arch || null,
-      img.gen ? `G${img.gen}` : null,
-      `${sizeGB} GB`,
-    ]
+const diskOptions = computed(() =>
+  (props.disks || []).map((disk) => {
+    const sizeGB = disk.sizeMB ? Math.round(disk.sizeMB / 1024) : null;
+    const sizeLabel = sizeGB ? `${sizeGB} GB` : "";
+    const stateLabel = disk.state ? `• ${disk.state}` : "";
+    const label = [disk.name || disk.refId, disk.agentId, sizeLabel]
       .filter(Boolean)
       .join(" • ");
-    const label = img.name
-      ? `${img.name} (${img.id}) • ${meta}`
-      : `${img.id} • ${meta}`;
-    return { label, value: img.id, meta: img };
+    return {
+      label: `${label} ${stateLabel}`.trim(),
+      value: disk.value || disk.refId || disk.id,
+      meta: disk,
+    };
   })
+);
+const hasDisks = computed(() => diskOptions.value.length > 0);
+const canOpenModal = computed(() => props.canCreate && hasDisks.value);
+const tooltipText = computed(() =>
+  hasDisks.value
+    ? props.disabledReason
+    : "Create or free a disk before provisioning a VM."
 );
 
 // Network profiles
@@ -254,7 +266,7 @@ const form = ref({
   tenantId: props.tenantId,
   agentId: "", // empty = auto election
   name: "",
-  imageId: "",
+  diskId: "",
   cpu: 2,
   ram: "2GB",
   dynamic_memory: true,
@@ -272,19 +284,16 @@ watch(
   () => props.tenantId,
   (v) => (form.value.tenantId = v)
 );
+watch(
+  diskOptions,
+  (opts) => {
+    if (!opts.find((opt) => opt.value === form.value.diskId)) {
+      form.value.diskId = opts[0]?.value || "";
+    }
+  },
+  { immediate: true }
+);
 
-async function loadImages() {
-  try {
-    imagesLoading.value = true;
-    const { data } = await adminImages();
-    images.value = data?.data || [];
-  } catch (e) {
-    images.value = [];
-    message.warning("Unable to load images (index unavailable?)");
-  } finally {
-    imagesLoading.value = false;
-  }
-}
 async function loadNetworkProfiles() {
   try {
     netProfilesLoading.value = true;
@@ -299,7 +308,6 @@ async function loadNetworkProfiles() {
 }
 function openModal() {
   show.value = true;
-  if (!images.value.length) loadImages();
   if (!networkProfiles.value.length) loadNetworkProfiles();
 }
 
@@ -315,9 +323,9 @@ const rules = {
     message: "Name is required",
     trigger: ["blur", "change"],
   },
-  imageId: {
+  diskId: {
     required: true,
-    message: "Image is required",
+    message: "Disk is required",
     trigger: ["blur", "change"],
   },
   cpu: {
@@ -360,8 +368,6 @@ async function submit() {
       hostname: form.value.name,
       user: form.value.ci_user,
       ssh_authorized_keys: [form.value.ci_ssh_key],
-      packages: ["qemu-guest-agent"],
-      runcmd: ["systemctl enable --now qemu-guest-agent"],
       enableSerial: true,
       serialReboot: false,
       network:
@@ -398,7 +404,7 @@ async function submit() {
         ...(form.value.dynamic_memory
           ? { min_ram: form.value.min_ram, max_ram: form.value.max_ram }
           : {}),
-        imageId: form.value.imageId,
+        diskId: form.value.diskId,
         cloudInit,
         ...(form.value.networkProfileId
           ? { networkProfileId: form.value.networkProfileId }

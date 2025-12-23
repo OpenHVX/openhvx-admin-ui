@@ -107,13 +107,20 @@
           />
         </n-card>
 
-        <n-card title="Storage by agent" size="small" :bordered="true">
-          <n-data-table
-            :columns="colsStorage"
-            :data="tableStorage"
-            :bordered="false"
-            size="small"
-          />
+        <n-card
+          title="Recent tasks"
+          size="small"
+          :bordered="true"
+          class="tasks-card"
+        >
+          <div class="tasks-table">
+            <n-data-table
+              :columns="colsTasks"
+              :data="latestTasks"
+              :bordered="false"
+              size="small"
+            />
+          </div>
         </n-card>
       </div>
     </n-spin>
@@ -134,7 +141,7 @@ import {
 } from "naive-ui";
 import PageToolbar from "@/components/common/PageToolbar.vue";
 import StatCard from "@/components/common/StatCard.vue";
-import { adminOverview, adminCompute, adminDatastores } from "@/api/metrics";
+import { adminOverview, adminCompute } from "@/api/metrics";
 import { fmtInt, fmtBytes, pct } from "@/lib/format";
 
 const loading = ref(true);
@@ -147,19 +154,23 @@ const overview = ref({
   tasks: { last24h: { queued: 0, done: 0, error: 0 } },
 });
 const tableCompute = ref([]);
-const tableStorage = ref([]);
+const latestTasks = computed(() => overview.value.tasks?.latest || []);
 
 const agentsPctOnline = computed(() =>
   pct(overview.value.agents.online, overview.value.agents.total)
 );
-const dsUsedBytes = computed(() =>
-  Math.max(
-    overview.value.datastores.totalBytes - overview.value.datastores.freeBytes,
-    0
-  )
+const datastoreTotals = computed(
+  () =>
+    overview.value.datastores ||
+    overview.value.storage || { totalBytes: 0, freeBytes: 0 }
 );
+const dsUsedBytes = computed(() => {
+  const total = Number(datastoreTotals.value.totalBytes) || 0;
+  const free = Number(datastoreTotals.value.freeBytes) || 0;
+  return Math.max(total - free, 0);
+});
 const dsUsedPct = computed(() =>
-  pct(dsUsedBytes.value, overview.value.datastores.totalBytes)
+  pct(dsUsedBytes.value, datastoreTotals.value.totalBytes || 0)
 );
 
 // Tables
@@ -175,55 +186,121 @@ const colsCompute = [
   { title: "OS", key: "os" },
 ];
 
-const colsStorage = [
+const colsTasks = [
+  { title: "Action", key: "action" },
+  { title: "Tenant", key: "tenantId" },
   { title: "Agent", key: "agentId" },
-  { title: "Total", key: "totalBytes", render: (r) => fmtBytes(r.totalBytes) },
-  { title: "Free", key: "freeBytes", render: (r) => fmtBytes(r.freeBytes) },
   {
-    title: "Usage",
-    key: "usage",
-    render: (r) => {
-      const used = Math.max((r.totalBytes || 0) - (r.freeBytes || 0), 0);
-      const per = pct(used, r.totalBytes);
-      return h(
-        "div",
-        { style: "min-width:160px" },
-        h(
-          "div",
-          { style: "font-size:12px; margin-bottom:4px" },
-          `${fmtBytes(used)} / ${fmtBytes(r.totalBytes)}`
-        ),
-        h("div", {}, [
-          h(
-            "div",
-            {
-              style:
-                "height:8px;background:var(--n-border-color);border-radius:6px;overflow:hidden",
-            },
-            [
-              h("div", {
-                style: `width:${per}%;height:100%`,
-                class: "bar-fill",
-              }),
-            ]
-          ),
-        ])
-      );
-    },
+    title: "Status",
+    key: "status",
+    render: (row) =>
+      h(
+        NTag,
+        {
+          size: "small",
+          round: true,
+          type:
+            row.status === "done"
+              ? "success"
+              : row.status === "error"
+              ? "error"
+              : "info",
+        },
+        { default: () => row.status || "unknown" }
+      ),
+  },
+  {
+    title: "Queued",
+    key: "queuedAt",
+    render: (row) => formatTs(row.queuedAt),
+  },
+  {
+    title: "Finished",
+    key: "finishedAt",
+    render: (row) => formatTs(row.finishedAt),
+  },
+  {
+    title: "Error",
+    key: "error",
+    ellipsis: true,
+    render: (row) => (row.error ? row.error.split("\n")[0] : "—"),
   },
 ];
+
+const numberOrZero = (val) => {
+  const num = Number(val);
+  return Number.isFinite(num) ? num : 0;
+};
+
+function formatTs(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+function normalizeStorageTotals(input = {}) {
+  const capacity = input.capacity || {};
+  const total =
+    numberOrZero(
+      input.totalBytes ??
+        input.total ??
+        capacity.totalBytes ??
+        capacity.total ??
+        0
+    ) || 0;
+  const used = numberOrZero(
+    input.usedBytes ?? capacity.usedBytes ?? input.used ?? 0
+  );
+  const freeCandidate =
+    input.freeBytes ??
+    input.availableBytes ??
+    input.availBytes ??
+    capacity.availBytes ??
+    capacity.availableBytes;
+  const free =
+    freeCandidate !== undefined
+      ? numberOrZero(freeCandidate)
+      : Math.max(total - used, 0);
+
+  return {
+    totalBytes: total,
+    usedBytes: Math.min(total, Math.max(used, 0)),
+    freeBytes: Math.min(total, Math.max(free, 0)),
+    byStorage: input.byStorage || [],
+  };
+}
 
 onMounted(async () => {
   loading.value = true;
   try {
-    const [o, c, d] = await Promise.all([
+    const [o, c] = await Promise.all([
       adminOverview(),
       adminCompute(),
-      adminDatastores(),
     ]);
-    overview.value = o.data || overview.value;
+    const payload = o.data?.data ?? o.data ?? {};
+    const storageInput = payload.datastores || payload.storage || {};
+    const normalizedStorage = normalizeStorageTotals(storageInput);
+    overview.value = {
+      ...overview.value,
+      ...payload,
+      agents: { ...overview.value.agents, ...(payload.agents || {}) },
+      tenants: { ...overview.value.tenants, ...(payload.tenants || {}) },
+      vms: { ...overview.value.vms, ...(payload.vms || {}) },
+      compute: { ...overview.value.compute, ...(payload.compute || {}) },
+      datastores: {
+        ...overview.value.datastores,
+        ...normalizedStorage,
+      },
+      tasks: {
+        ...overview.value.tasks,
+        ...(payload.tasks || {}),
+        last24h: {
+          ...overview.value.tasks.last24h,
+          ...(payload.tasks?.last24h || {}),
+        },
+      },
+    };
     tableCompute.value = c.data?.byAgent || [];
-    tableStorage.value = d.data?.byAgent || [];
   } finally {
     loading.value = false;
   }
@@ -300,6 +377,11 @@ onMounted(async () => {
   text-align: right;
   font-variant-numeric: tabular-nums;
   opacity: 0.9;
+}
+
+.tasks-table {
+  max-height: 360px;
+  overflow: auto;
 }
 
 /* Mobile/tablet: allow cards to grow */

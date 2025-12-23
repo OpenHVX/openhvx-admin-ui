@@ -4,7 +4,7 @@
    Unassigned Resources
    - List items discovered by agents but not yet linked to a tenant.
    - You can filter by agent, search locally, assign to a tenant, or delete.
-   - Tabs switch between VMs / disks / vSwitches. Selection works across pages.
+   - Tabs switch between VMs / storage / vSwitches. Selection works across pages.
 ---------------------------------------------------------------------------*/
 
 import { ref, computed, watch, h } from "vue";
@@ -63,7 +63,7 @@ const formatBytes = (v) => {
 };
 
 /* ===== State / filters ===== */
-const activeType = ref("vm"); // "vm" | "disk" | "switch"
+const activeType = ref("vm"); // "vm" | "storage" | "switch"
 const q = ref(""); // local search
 const page = ref(1);
 const pageSize = ref(20);
@@ -115,19 +115,38 @@ function normalizeVm(item) {
   };
 }
 
-function normalizedisk(item) {
+function normalizeStorage(item) {
   const raw = item.raw || {};
-  const sizeMB = Number(
-    raw?.disk?.fileSizeMB ?? raw?.disk?.sizeMB ?? raw?.sizeMB ?? 0
+  const sizeMB =
+    item.sizeMB ??
+    item.disk?.sizeMB ??
+    raw?.disk?.sizeMB ??
+    raw?.disk?.fileSizeMB ??
+    raw?.sizeMB ??
+    0;
+  const sizeBytes = Number(
+    item.sizeBytes ??
+      item.disk?.sizeBytes ??
+      raw?.disk?.sizeBytes ??
+      sizeMB * MB
   );
+  const state = item.state || raw?.state || "Unknown";
   return {
-    kind: "disk",
+    kind: "storage",
     refId: item.refId || item.id || raw?.path || item.name,
     host: item.agentId,
-    path: raw?.path || item.name || "—",
-    size: sizeMB * MB,
-    diskType: raw?.disk?.type || raw?.type || "—",
-    parentPath: raw?.disk?.parentPath || "",
+    path: item.path || raw?.path || item.name || "—",
+    name: item.name || raw?.name || "—",
+    size: sizeBytes,
+    diskType:
+      item.storageType || item.disk?.type || raw?.disk?.type || raw?.type || "—",
+    parentPath:
+      item.parentPath ||
+      raw?.disk?.parentPath ||
+      item.disk?.parentPath ||
+      "",
+    state,
+    stateKey: state.toLowerCase(),
     ts: item.ts || null,
     _agentId: item.agentId,
   };
@@ -150,7 +169,7 @@ function normalizeSwitch(item) {
 function normalizeByKind(item) {
   const k = String(item.kind || "").toLowerCase();
   if (k === "vm") return normalizeVm(item);
-  if (k === "disk") return normalizedisk(item);
+  if (k === "storage" || k === "disk") return normalizeStorage(item);
   if (k === "switch") return normalizeSwitch(item);
   return null;
 }
@@ -412,11 +431,35 @@ const columnsByType = computed(() => {
       },
     ];
   }
-  if (activeType.value === "disk") {
+  if (activeType.value === "storage") {
     return [
       { title: "Host", key: "host", width: 200, ellipsis: true },
-      { title: "Path", key: "path", minWidth: 320, ellipsis: true },
+      { title: "Name / Path", key: "path", minWidth: 320, ellipsis: true },
       { title: "Type", key: "diskType", width: 120, ellipsis: true },
+      {
+        title: "State",
+        key: "state",
+        width: 110,
+        render: (row) =>
+          h(
+            NTag,
+            {
+              size: "small",
+              round: true,
+              type:
+                row.stateKey === "unattached"
+                  ? "default"
+                  : row.stateKey === "attached"
+                  ? "success"
+                  : row.stateKey === "mismatch"
+                  ? "warning"
+                  : row.stateKey === "notfound"
+                  ? "error"
+                  : "info",
+            },
+            { default: () => row.state || "Unknown" }
+          ),
+      },
       {
         title: "Size",
         key: "size",
@@ -570,10 +613,10 @@ const refresh = () => fetchData();
 
     <!-- ===== Body ===== -->
     <NCard :bordered="false">
-      <!-- Tabs (VMs / disks / Switches) -->
+      <!-- Tabs (VMs / Storage / Switches) -->
       <NTabs v-model:value="activeType" type="line" animated class="card-tabs">
         <NTabPane name="vm" tab="VMs" />
-        <NTabPane name="disk" tab="Disks" />
+        <NTabPane name="storage" tab="Disks" />
         <NTabPane name="switch" tab="Switches" />
       </NTabs>
 
